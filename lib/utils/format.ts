@@ -12,6 +12,20 @@ export function formatRupiah(value: number | string): string {
   return `Rp ${formatted}`;
 }
 
+export function formatPaymentMethod(value: string): string {
+  switch (value) {
+    case "TUNAI":
+      return "Tunai";
+    case "QRIS":
+      return "QRIS";
+    case "DEBIT":
+    case "DEBIT_TRANSFER":
+      return "Debit / Transfer";
+    default:
+      return value;
+  }
+}
+
 export function formatNumber(value: number | string): string {
   const numeric = typeof value === "string" ? Number(value) : value;
   if (!Number.isFinite(numeric)) {

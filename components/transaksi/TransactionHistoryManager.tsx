@@ -17,7 +17,11 @@ import type {
   CashierOption,
   TransactionSummaryDTO,
 } from "@/lib/services/transaction.service";
-import { formatDateTime, formatRupiah } from "@/lib/utils/format";
+import {
+  formatDateTime,
+  formatPaymentMethod,
+  formatRupiah,
+} from "@/lib/utils/format";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { Pagination } from "@/components/ui/Pagination";
 import { ReceiptModal } from "@/components/kasir/ReceiptModal";
@@ -337,6 +341,7 @@ export function TransactionHistoryManager({
                       <th className="px-4 py-3">Invoice</th>
                       <th className="px-4 py-3">Tanggal</th>
                       <th className="px-4 py-3">Kasir</th>
+                      <th className="px-4 py-3">Metode Bayar</th>
                       <th className="px-4 py-3">Subtotal</th>
                       <th className="px-4 py-3">Diskon</th>
                       <th className="px-4 py-3">Pajak</th>
@@ -371,6 +376,11 @@ export function TransactionHistoryManager({
                           </td>
                           <td className="px-4 py-3.5 font-medium text-slate-800">
                             {item.cashier_name}
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                              {formatPaymentMethod(item.paymentMethod)}
+                            </span>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap text-slate-700 tabular-nums">
                             {formatRupiah(item.subtotal)}

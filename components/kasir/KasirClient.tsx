@@ -1,21 +1,33 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+} from "react";
 import {
   AlertCircle,
+  Archive,
+  Banknote,
   Coffee,
   Cookie,
   CreditCard,
   Loader2,
   Minus,
   Package,
+  Play,
   Plus,
+  QrCode,
   ScanBarcode,
   Search,
   ShoppingBag,
   ShoppingBasket,
   ShoppingCart,
   Trash2,
+  UserRound,
   X,
 } from "lucide-react";
 import type { CategoryOption } from "@/lib/services/category.service";
@@ -23,7 +35,9 @@ import type { PosProductDTO, ReceiptDTO } from "@/lib/services/pos.service";
 import {
   LOW_STOCK_THRESHOLD,
   formatNumber,
+  formatPaymentMethod,
   formatRupiah,
+  formatDateTime,
 } from "@/lib/utils/format";
 import {
   calculateTransactionTotals,
@@ -32,6 +46,7 @@ import {
 } from "@/lib/utils/pos-math";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import type { PaymentMethod } from "@/lib/validations/pos";
 import { ReceiptModal } from "./ReceiptModal";
 
 interface KasirClientProps {
@@ -51,13 +66,149 @@ interface CartItem {
   quantityText: string;
 }
 
+interface HeldTransaction {
+  id: string;
+  note: string;
+  cart: CartItem[];
+  discountInput: string;
+  paymentInput: string;
+  paymentMethod: PaymentMethod;
+  taxRatePercent: number;
+  heldAt: string;
+}
+
+const HELD_TRANSACTIONS_STORAGE_KEY = "mystore-pos-held-transactions";
+const HELD_TRANSACTIONS_EVENT = "mystore-pos-held-transactions-change";
+const STORAGE_ERROR_SNAPSHOT = "!mystore-storage-error!";
 const QUICK_CASH_AMOUNTS = [20_000, 50_000, 100_000] as const;
+const PAYMENT_METHOD_OPTIONS = [
+  { value: "TUNAI", label: "Tunai", Icon: Banknote },
+  { value: "QRIS", label: "QRIS", Icon: QrCode },
+  { value: "DEBIT", label: "Debit / Transfer", Icon: CreditCard },
+] as const;
 
 function generateRequestId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
   return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+function isCartItem(value: unknown): value is CartItem {
+  return (
+    isRecord(value) &&
+    Number.isInteger(value.product_id) &&
+    typeof value.code === "string" &&
+    typeof value.name === "string" &&
+    typeof value.unit === "string" &&
+    typeof value.price === "number" &&
+    Number.isFinite(value.price) &&
+    typeof value.stock === "number" &&
+    Number.isFinite(value.stock) &&
+    typeof value.quantity === "number" &&
+    Number.isFinite(value.quantity) &&
+    typeof value.quantityText === "string"
+  );
+}
+
+function parseHeldTransaction(
+  value: unknown,
+  fallbackTaxRatePercent: number
+): HeldTransaction | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    typeof value.note !== "string" ||
+    typeof value.heldAt !== "string" ||
+    typeof value.discountInput !== "string" ||
+    typeof value.paymentInput !== "string" ||
+    !Array.isArray(value.cart) ||
+    !value.cart.every(isCartItem)
+  ) {
+    return null;
+  }
+
+  const paymentMethod =
+    value.paymentMethod === "DEBIT_TRANSFER"
+      ? "DEBIT"
+      : value.paymentMethod;
+  if (
+    paymentMethod !== "TUNAI" &&
+    paymentMethod !== "QRIS" &&
+    paymentMethod !== "DEBIT"
+  ) {
+    return null;
+  }
+
+  const taxRatePercent =
+    value.taxRatePercent === undefined
+      ? fallbackTaxRatePercent
+      : value.taxRatePercent;
+  if (
+    typeof taxRatePercent !== "number" ||
+    !Number.isFinite(taxRatePercent) ||
+    taxRatePercent < 0
+  ) {
+    return null;
+  }
+
+  return {
+    id: value.id,
+    note: value.note,
+    heldAt: value.heldAt,
+    cart: value.cart,
+    discountInput: value.discountInput,
+    paymentInput: value.paymentInput,
+    paymentMethod,
+    taxRatePercent,
+  };
+}
+
+function createHeldTransaction(
+  cart: CartItem[],
+  discountInput: string,
+  paymentInput: string,
+  paymentMethod: PaymentMethod,
+  note: string,
+  taxRatePercent: number
+): HeldTransaction {
+  return {
+    id: generateRequestId(),
+    note,
+    cart,
+    discountInput,
+    paymentInput,
+    paymentMethod,
+    taxRatePercent,
+    heldAt: new Date().toISOString(),
+  };
+}
+
+function getHeldTransactionsSnapshot(): string {
+  try {
+    return (
+      window.localStorage.getItem(HELD_TRANSACTIONS_STORAGE_KEY) ?? "[]"
+    );
+  } catch {
+    return STORAGE_ERROR_SNAPSHOT;
+  }
+}
+
+function subscribeToHeldTransactions(onStoreChange: () => void) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(HELD_TRANSACTIONS_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(HELD_TRANSACTIONS_EVENT, onStoreChange);
+  };
+}
+
+function getServerHeldTransactionsSnapshot() {
+  return "[]";
 }
 
 function getCategoryVisual(categoryName: string) {
@@ -179,6 +330,10 @@ export function KasirClient({
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discountInput, setDiscountInput] = useState("0");
   const [paymentInput, setPaymentInput] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("TUNAI");
+  const [isHeldListOpen, setIsHeldListOpen] = useState(false);
+  const [isHoldNoteOpen, setIsHoldNoteOpen] = useState(false);
+  const [holdNote, setHoldNote] = useState("");
   const [requestId, setRequestId] = useState<string>(() => generateRequestId());
 
   // Status UI
@@ -189,6 +344,68 @@ export function KasirClient({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [receipt, setReceipt] = useState<ReceiptDTO | null>(null);
+
+  const heldTransactionsSnapshot = useSyncExternalStore(
+    subscribeToHeldTransactions,
+    getHeldTransactionsSnapshot,
+    getServerHeldTransactionsSnapshot
+  );
+  const { heldTransactions, hasHeldStorageError } = useMemo(() => {
+    if (heldTransactionsSnapshot === STORAGE_ERROR_SNAPSHOT) {
+      return { heldTransactions: [], hasHeldStorageError: true };
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(heldTransactionsSnapshot);
+      if (!Array.isArray(parsed)) {
+        return { heldTransactions: [], hasHeldStorageError: true };
+      }
+      const heldTransactions = parsed.map((item) =>
+        parseHeldTransaction(item, taxRatePercent)
+      );
+      if (heldTransactions.some((item) => item === null)) {
+        return { heldTransactions: [], hasHeldStorageError: true };
+      }
+      return {
+        heldTransactions: heldTransactions.filter(
+          (item): item is HeldTransaction => item !== null
+        ),
+        hasHeldStorageError: false,
+      };
+    } catch {
+      return { heldTransactions: [], hasHeldStorageError: true };
+    }
+  }, [heldTransactionsSnapshot, taxRatePercent]);
+
+  function updateHeldTransactions(
+    update: (previous: HeldTransaction[]) => HeldTransaction[]
+  ) {
+    if (hasHeldStorageError) {
+      setFeedback({
+        type: "danger",
+        message:
+          "Antrean tertahan tidak dapat dibaca atau disimpan dari browser ini.",
+      });
+      return false;
+    }
+
+    try {
+      window.localStorage.setItem(
+        HELD_TRANSACTIONS_STORAGE_KEY,
+        JSON.stringify(update(heldTransactions))
+      );
+      window.dispatchEvent(new Event(HELD_TRANSACTIONS_EVENT));
+      return true;
+    } catch (error) {
+      console.error("Gagal menyimpan antrean tertahan:", error);
+      setFeedback({
+        type: "danger",
+        message:
+          "Antrean tertahan tidak dapat disimpan. Periksa ruang penyimpanan browser.",
+      });
+      return false;
+    }
+  }
 
   useEffect(() => {
     barcodeInputRef.current?.focus();
@@ -446,35 +663,98 @@ export function KasirClient({
     setCart([]);
     setDiscountInput("0");
     setPaymentInput("");
+    setPaymentMethod("TUNAI");
     setRequestId(generateRequestId());
     setIsResetModalOpen(false);
   }
 
-  const parsedDiscount = useMemo(() => {
-    const num = Number(discountInput);
-    if (!Number.isFinite(num) || num < 0) return 0;
-    return roundCurrency(num);
-  }, [discountInput]);
+  function holdCurrentTransaction() {
+    if (cart.length === 0 || isSubmitting) return;
 
-  const totals = useMemo(
-    () =>
-      calculateTransactionTotals({
-        items: cart.map((item) => ({
-          price: item.price,
-          quantity: item.quantity,
-        })),
-        discount: parsedDiscount,
-        taxRatePercent,
-      }),
-    [cart, parsedDiscount, taxRatePercent]
-  );
+    const held = createHeldTransaction(
+      cart,
+      discountInput,
+      paymentMethod === "TUNAI"
+        ? paymentInput
+        : String(totals.grandtotal),
+      paymentMethod,
+      holdNote.trim(),
+      taxRatePercent
+    );
+    if (!updateHeldTransactions((previous) => [held, ...previous])) return;
+    setCart([]);
+    setDiscountInput("0");
+    setPaymentInput("");
+    setPaymentMethod("TUNAI");
+    setRequestId(generateRequestId());
+    setHoldNote("");
+    setIsHoldNoteOpen(false);
+    setFeedback({
+      type: "success",
+      message: "Antrean berhasil ditahan di browser ini.",
+    });
+  }
+
+  function resumeHeldTransaction(held: HeldTransaction) {
+    const currentHold =
+      cart.length > 0
+        ? createHeldTransaction(
+            cart,
+            discountInput,
+            paymentInput,
+            paymentMethod,
+            "Antrean aktif",
+            taxRatePercent
+          )
+        : null;
+
+    if (!updateHeldTransactions((previous) => {
+      const remaining = previous.filter((item) => item.id !== held.id);
+      return currentHold ? [currentHold, ...remaining] : remaining;
+    })) {
+      return;
+    }
+    setCart(held.cart);
+    setDiscountInput(held.discountInput);
+    setPaymentInput(held.paymentInput);
+    setPaymentMethod(held.paymentMethod);
+    setRequestId(generateRequestId());
+    setIsHeldListOpen(false);
+    setFeedback({
+      type: "success",
+      message: currentHold
+        ? "Antrean dipulihkan dan keranjang aktif ikut ditahan."
+        : "Antrean berhasil dipulihkan.",
+    });
+  }
+
+  function deleteHeldTransaction(id: string) {
+    updateHeldTransactions((previous) =>
+      previous.filter((transaction) => transaction.id !== id)
+    );
+  }
+
+  const discountValue = Number(discountInput);
+  const parsedDiscount =
+    Number.isFinite(discountValue) && discountValue >= 0
+      ? roundCurrency(discountValue)
+      : 0;
+  const totals = calculateTransactionTotals({
+    items: cart.map((item) => ({
+      price: item.price,
+      quantity: item.quantity,
+    })),
+    discount: parsedDiscount,
+    taxRatePercent,
+  });
 
   const parsedPayment = useMemo(() => {
+    if (paymentMethod !== "TUNAI") return totals.grandtotal;
     if (paymentInput.trim() === "") return 0;
     const num = Number(paymentInput);
     if (!Number.isFinite(num) || num < 0) return 0;
     return roundCurrency(num);
-  }, [paymentInput]);
+  }, [paymentInput, paymentMethod, totals.grandtotal]);
 
   const isDiscountValid =
     Number.isFinite(Number(discountInput || "0")) &&
@@ -520,6 +800,7 @@ export function KasirClient({
           })),
           discount: parsedDiscount,
           payment: parsedPayment,
+          paymentMethod,
           request_id: requestId,
         }),
       });
@@ -569,7 +850,7 @@ export function KasirClient({
     <>
       <div className="kasir-workspace space-y-4">
         {/* Page Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-950">
               Kasir / Transaksi Baru
@@ -580,19 +861,34 @@ export function KasirClient({
             </p>
           </div>
 
-          <div className="hidden items-center gap-2 text-xs text-slate-500 sm:flex">
-            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium shadow-2xs">
-              <kbd className="font-bold text-slate-700">F2</kbd> Scan Barcode
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium shadow-2xs">
-              <kbd className="font-bold text-slate-700">F3</kbd> Cari Produk
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsHeldListOpen(true)}
+              disabled={hasHeldStorageError}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 text-xs font-bold text-amber-800 transition hover:bg-amber-100 sm:text-sm"
+            >
+              <Archive className="h-4 w-4" />
+              Antrean Tertahan ({heldTransactions.length})
+            </button>
+            <div className="hidden items-center gap-2 text-xs text-slate-500 xl:flex">
+              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium shadow-2xs">
+                <kbd className="font-bold text-slate-700">F2</kbd> Scan Barcode
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium shadow-2xs">
+                <kbd className="font-bold text-slate-700">F3</kbd> Cari Produk
+              </span>
+            </div>
           </div>
         </div>
 
         <AlertBanner
-          type={feedback?.type ?? "success"}
-          message={feedback?.message ?? null}
+          type={hasHeldStorageError ? "danger" : feedback?.type ?? "success"}
+          message={
+            hasHeldStorageError
+              ? "Antrean tertahan tidak dapat dibaca dari penyimpanan browser."
+              : feedback?.message ?? null
+          }
           onDismiss={() => setFeedback(null)}
         />
 
@@ -845,15 +1141,28 @@ export function KasirClient({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setIsResetModalOpen(true)}
-                  disabled={cart.length === 0 || isSubmitting}
-                  className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 text-xs font-semibold text-rose-600 transition-all hover:bg-rose-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Reset</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsHoldNoteOpen(true)}
+                    disabled={
+                      cart.length === 0 || isSubmitting || hasHeldStorageError
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2 text-xs font-semibold text-amber-800 transition-all hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                    <span>Tahan Antrean</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsResetModalOpen(true)}
+                    disabled={cart.length === 0 || isSubmitting}
+                    className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-2.5 text-xs font-semibold text-rose-600 transition-all hover:bg-rose-100 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Reset</span>
+                  </button>
+                </div>
               </div>
 
               {/* Cart Items */}
@@ -1018,14 +1327,48 @@ export function KasirClient({
                   </div>
                 </div>
 
-                {/* Cash Payment & Quick Cash */}
+                {/* Payment Method & Amount */}
                 <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/90 p-4">
+                  <fieldset>
+                    <legend className="mb-2 text-xs font-bold tracking-wide text-slate-600 uppercase">
+                      Metode Bayar
+                    </legend>
+                    <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-200/70 p-1">
+                      {PAYMENT_METHOD_OPTIONS.map(({ value, label, Icon }) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={paymentMethod === value}
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            setPaymentMethod(value);
+                              setPaymentInput(
+                                value === "TUNAI"
+                                  ? ""
+                                  : String(totals.grandtotal)
+                              );
+                            }}
+                          className={`inline-flex min-h-10 items-center justify-center gap-1 rounded-xl px-1.5 text-[11px] font-bold transition sm:gap-1.5 sm:px-2 sm:text-xs ${
+                            paymentMethod === value
+                              ? "bg-white text-emerald-800 shadow-xs ring-1 ring-slate-200/70"
+                              : "text-slate-600 hover:bg-white/60"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5 shrink-0" />
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+
                   <div>
                     <label
                       htmlFor="paymentInput"
                       className="mb-1.5 block text-xs font-bold tracking-wide text-slate-600 uppercase"
                     >
-                      Uang Diterima (Rp)
+                      {paymentMethod === "TUNAI"
+                        ? "Uang Diterima (Rp)"
+                        : "Nominal Pembayaran (Rp)"}
                     </label>
                     <input
                       id="paymentInput"
@@ -1033,41 +1376,68 @@ export function KasirClient({
                       min={0}
                       step="any"
                       placeholder="0"
-                      value={paymentInput}
+                      value={
+                        paymentMethod === "TUNAI"
+                          ? paymentInput
+                          : String(totals.grandtotal)
+                      }
                       onChange={(e) => setPaymentInput(e.target.value)}
+                      readOnly={paymentMethod !== "TUNAI"}
                       disabled={cart.length === 0 || isSubmitting}
-                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-right text-lg font-extrabold text-slate-950 tabular-nums transition-all focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      className="h-12 w-full rounded-xl border border-slate-200 bg-white px-4 text-right text-lg font-extrabold text-slate-950 tabular-nums transition-all focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10 focus:outline-none read-only:bg-slate-100 disabled:bg-slate-100 disabled:text-slate-400"
                     />
                   </div>
 
-                  {/* Quick Cash Buttons */}
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    <button
-                      type="button"
-                      disabled={
-                        cart.length === 0 ||
-                        isSubmitting ||
-                        totals.grandtotal <= 0
-                      }
-                      onClick={() =>
-                        setPaymentInput(String(totals.grandtotal))
-                      }
-                      className="rounded-xl border border-emerald-200 bg-emerald-50 px-2 py-2 text-xs font-bold text-emerald-700 transition-all hover:bg-emerald-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      Uang Pas
-                    </button>
-                    {QUICK_CASH_AMOUNTS.map((amount) => (
+                  {paymentMethod === "TUNAI" ? (
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                       <button
-                        key={amount}
                         type="button"
-                        disabled={cart.length === 0 || isSubmitting}
-                        onClick={() => setPaymentInput(String(amount))}
-                        className="rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 tabular-nums transition-all hover:border-slate-300 hover:bg-slate-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
+                        disabled={
+                          cart.length === 0 ||
+                          isSubmitting ||
+                          totals.grandtotal <= 0
+                        }
+                        onClick={() =>
+                          setPaymentInput(String(totals.grandtotal))
+                        }
+                        className="rounded-xl border border-emerald-200 bg-emerald-50 px-2 py-2 text-xs font-bold text-emerald-700 transition-all hover:bg-emerald-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
                       >
-                        {formatRupiah(amount)}
+                        Uang Pas
                       </button>
-                    ))}
-                  </div>
+                      {QUICK_CASH_AMOUNTS.map((amount) => (
+                        <button
+                          key={amount}
+                          type="button"
+                          disabled={cart.length === 0 || isSubmitting}
+                          onClick={() => setPaymentInput(String(amount))}
+                          className="rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 tabular-nums transition-all hover:border-slate-300 hover:bg-slate-100 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {formatRupiah(amount)}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 rounded-xl border border-emerald-200/80 bg-white p-3">
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                        {paymentMethod === "QRIS" ? (
+                          <QrCode className="h-7 w-7" />
+                        ) : (
+                          <CreditCard className="h-6 w-6" />
+                        )}
+                      </span>
+                      <div>
+                        <p className="text-xs font-bold text-slate-800">
+                          {paymentMethod === "QRIS"
+                            ? "QRIS · QR placeholder"
+                            : "Pembayaran debit / transfer"}
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+                          Nominal disamakan dengan total transaksi. QR ini
+                          pratinjau; konfirmasi pembayaran melalui kanal toko.
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Change / Shortfall Indicator */}
                   <div
@@ -1140,6 +1510,209 @@ export function KasirClient({
         onConfirm={resetTransactionState}
         onClose={() => setIsResetModalOpen(false)}
       />
+
+      {isHoldNoteOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="hold-transaction-title"
+            className="w-full max-w-md rounded-2xl border border-slate-200/80 bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="hold-transaction-title"
+                  className="text-lg font-extrabold text-slate-950"
+                >
+                  Tahan antrean transaksi
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Simpan keranjang ini di browser untuk melayani pembeli
+                  berikutnya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsHoldNoteOpen(false)}
+                aria-label="Tutup form tahan antrean"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <label
+              htmlFor="holdNote"
+              className="mt-5 block text-xs font-bold text-slate-700"
+            >
+              Catatan / nama pelanggan <span className="font-medium text-slate-400">(opsional)</span>
+            </label>
+            <input
+              id="holdNote"
+              type="text"
+              maxLength={80}
+              value={holdNote}
+              onChange={(event) => setHoldNote(event.target.value)}
+              placeholder="Contoh: Pesanan Bu Rina"
+              className="mt-2 h-11 w-full rounded-xl border border-slate-200 px-3.5 text-sm outline-none transition placeholder:text-slate-400 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/10"
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsHoldNoteOpen(false)}
+                className="h-10 rounded-xl border border-slate-200 px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={hasHeldStorageError || cart.length === 0}
+                onClick={holdCurrentTransaction}
+                className="inline-flex h-10 items-center gap-2 rounded-xl bg-amber-600 px-4 text-sm font-bold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Archive className="h-4 w-4" />
+                Simpan Antrean
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {isHeldListOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex justify-end bg-slate-950/50 backdrop-blur-xs"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setIsHeldListOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="held-queue-title"
+            className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4 sm:px-6">
+              <div>
+                <h2
+                  id="held-queue-title"
+                  className="text-lg font-extrabold text-slate-950"
+                >
+                  Antrean Tertahan ({heldTransactions.length})
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Tersimpan hanya di browser ini.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsHeldListOpen(false)}
+                aria-label="Tutup antrean tertahan"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="scrollbar-thin flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+              {hasHeldStorageError ? (
+                <div className="flex min-h-64 flex-col items-center justify-center rounded-2xl border border-rose-200 bg-rose-50 px-5 text-center">
+                  <p className="text-sm font-bold text-rose-800">
+                    Antrean tidak dapat dibaca
+                  </p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-rose-700">
+                    Data antrean browser tidak valid atau penyimpanan tidak
+                    tersedia. Periksa penyimpanan sebelum melanjutkan.
+                  </p>
+                </div>
+              ) : heldTransactions.length === 0 ? (
+                <div className="flex min-h-64 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-5 text-center">
+                  <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-slate-400 shadow-sm">
+                    <Archive className="h-6 w-6" />
+                  </span>
+                  <p className="mt-3 text-sm font-bold text-slate-700">
+                    Belum ada antrean tertahan
+                  </p>
+                  <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500">
+                    Gunakan tombol Tahan Antrean pada keranjang untuk menyimpan
+                    transaksi sementara.
+                  </p>
+                </div>
+              ) : (
+                heldTransactions.map((held) => {
+                  const totalQuantity = held.cart.reduce(
+                    (sum, item) => sum + item.quantity,
+                    0
+                  );
+                  const requestedDiscount = Number(
+                    held.discountInput
+                  );
+                  const heldTotals = calculateTransactionTotals({
+                    items: held.cart.map((item) => ({
+                      price: item.price,
+                      quantity: item.quantity,
+                    })),
+                    discount:
+                      Number.isFinite(requestedDiscount) &&
+                      requestedDiscount >= 0
+                        ? requestedDiscount
+                        : 0,
+                    taxRatePercent: held.taxRatePercent,
+                  });
+                  return (
+                    <article
+                      key={held.id}
+                      className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="truncate font-bold text-slate-900">
+                            {held.note || "Tanpa catatan"}
+                          </p>
+                          <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
+                            <UserRound className="h-3 w-3" />
+                            {formatDateTime(held.heldAt)}
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600">
+                          {held.cart.length} produk
+                        </span>
+                      </div>
+                      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
+                        <span className="text-slate-500">
+                          {formatNumber(totalQuantity)} item ·{" "}
+                          {formatPaymentMethod(held.paymentMethod)}
+                          {" · "}Pajak {formatRupiah(heldTotals.tax)}
+                        </span>
+                        <span className="font-extrabold text-slate-900 tabular-nums">
+                          {formatRupiah(heldTotals.grandtotal)}
+                        </span>
+                      </div>
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => resumeHeldTransaction(held)}
+                          className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-bold text-white transition hover:bg-emerald-800"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          Pulihkan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteHeldTransaction(held.id)}
+                          aria-label={`Hapus antrean ${held.note || "tanpa catatan"}`}
+                          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Hapus
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       <ReceiptModal
         receipt={receipt}

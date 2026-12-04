@@ -3,7 +3,11 @@
 import { useState } from "react";
 import { Check, CheckCircle2, Printer, X, XCircle } from "lucide-react";
 import type { ReceiptDTO } from "@/lib/services/pos.service";
-import { formatNumber, formatRupiah } from "@/lib/utils/format";
+import {
+  formatNumber,
+  formatPaymentMethod,
+  formatRupiah,
+} from "@/lib/utils/format";
 
 type PrintFormat = "58mm" | "80mm" | "a4";
 
@@ -185,6 +189,12 @@ export function ReceiptModal({
               <span>TOTAL</span>
               <span className="tabular-nums">
                 {formatRupiah(receipt.grandtotal)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Metode Bayar</span>
+              <span className="font-semibold">
+                {formatPaymentMethod(receipt.paymentMethod)}
               </span>
             </div>
             <div className="flex justify-between">

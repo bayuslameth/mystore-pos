@@ -7,7 +7,10 @@ import {
   roundCurrency,
   roundQuantity,
 } from "@/lib/utils/pos-math";
-import type { CheckoutInput } from "@/lib/validations/pos";
+import type {
+  CheckoutInput,
+  PaymentMethod,
+} from "@/lib/validations/pos";
 
 export interface PosProductDTO {
   id: number;
@@ -41,6 +44,7 @@ export interface ReceiptDTO {
   tax_rate: number;
   tax: number;
   grandtotal: number;
+  paymentMethod: PaymentMethod;
   payment: number;
   change: number;
   status: "completed" | "void";
@@ -276,7 +280,10 @@ async function executeCheckoutTransaction(
           taxRatePercent,
         });
 
-        const paymentAmount = roundCurrency(input.payment);
+        const paymentAmount =
+          input.paymentMethod === "TUNAI"
+            ? roundCurrency(input.payment)
+            : totals.grandtotal;
         if (paymentAmount < totals.grandtotal) {
           throw new ServiceError("Pembayaran belum mencukupi.", 400);
         }
@@ -345,6 +352,7 @@ async function executeCheckoutTransaction(
             discount: totals.discount.toFixed(2),
             tax: totals.tax.toFixed(2),
             grandtotal: totals.grandtotal.toFixed(2),
+            paymentMethod: input.paymentMethod,
             payment: paymentAmount.toFixed(2),
             change: changeAmount.toFixed(2),
             status: "completed",
@@ -383,6 +391,7 @@ async function executeCheckoutTransaction(
           tax_rate: totals.taxRate,
           tax: totals.tax,
           grandtotal: totals.grandtotal,
+          paymentMethod: input.paymentMethod,
           payment: paymentAmount,
           change: changeAmount,
           status: "completed",

@@ -2,7 +2,7 @@ import { forbidden, redirect } from "next/navigation";
 import { NextResponse } from "next/server";
 import type { Session } from "next-auth";
 import { auth } from "@/lib/auth";
-import { ROLES, type UserRole } from "@/lib/auth/roles";
+import { isValidRole, ROLES, type UserRole } from "@/lib/auth/roles";
 
 export type AuthenticatedUser = Session["user"];
 
@@ -14,6 +14,9 @@ export async function requireSession(): Promise<AuthenticatedUser> {
   const session = await auth();
   if (!session?.user) {
     redirect("/login");
+  }
+  if (!isValidRole(session.user.role)) {
+    forbidden();
   }
   return session.user;
 }
@@ -33,7 +36,11 @@ export async function requireRole(
 }
 
 export async function requireAdmin(): Promise<AuthenticatedUser> {
-  return requireRole([ROLES.ADMIN]);
+  const user = await requireSession();
+  if (user.role !== ROLES.ADMIN) {
+    redirect("/kasir");
+  }
+  return user;
 }
 
 /**
@@ -82,6 +89,16 @@ export async function authorizeApiRequest(
       response: NextResponse.json(
         { error: "Autentikasi diperlukan." },
         { status: 401 }
+      ),
+    };
+  }
+
+  if (!isValidRole(session.user.role)) {
+    return {
+      authorized: false,
+      response: NextResponse.json(
+        { error: "Akses ditolak. Peran akun tidak valid." },
+        { status: 403 }
       ),
     };
   }

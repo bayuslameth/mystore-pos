@@ -6,6 +6,7 @@ import {
   type PaginatedResult,
 } from "@/lib/services/category.service";
 import type { ReceiptDTO } from "@/lib/services/pos.service";
+import type { PaymentMethod } from "@/lib/validations/pos";
 
 export interface TransactionSummaryDTO {
   id: number;
@@ -17,6 +18,7 @@ export interface TransactionSummaryDTO {
   discount: number;
   tax: number;
   grandtotal: number;
+  paymentMethod: PaymentMethod;
   status: "completed" | "void";
 }
 
@@ -112,6 +114,7 @@ export async function listTransactions(params: {
       discount: true,
       tax: true,
       grandtotal: true,
+      paymentMethod: true,
       status: true,
       user: {
         select: { name: true },
@@ -132,6 +135,7 @@ export async function listTransactions(params: {
     discount: Number(row.discount),
     tax: Number(row.tax),
     grandtotal: Number(row.grandtotal),
+    paymentMethod: readPaymentMethod(row.paymentMethod),
     status: row.status,
   }));
 
@@ -160,6 +164,7 @@ export async function getTransactionDetailForUser(params: {
       discount: true,
       tax: true,
       grandtotal: true,
+      paymentMethod: true,
       payment: true,
       change: true,
       status: true,
@@ -229,12 +234,23 @@ export async function getTransactionDetailForUser(params: {
     tax_rate: inferredTaxRate,
     tax,
     grandtotal: Number(tx.grandtotal),
+    paymentMethod: readPaymentMethod(tx.paymentMethod),
     payment: Number(tx.payment),
     change: Number(tx.change),
     status: tx.status,
     created_at: tx.created_at.toISOString(),
     updated_at: tx.updated_at.toISOString(),
   };
+}
+
+function readPaymentMethod(value: string | undefined): PaymentMethod {
+  if (value === "TUNAI" || value === "QRIS") {
+    return value;
+  }
+  if (value === "DEBIT" || value === "DEBIT_TRANSFER") {
+    return "DEBIT";
+  }
+  throw new ServiceError("Metode pembayaran transaksi tidak valid.", 500);
 }
 
 export async function voidTransaction(transactionId: number): Promise<{

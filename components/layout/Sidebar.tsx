@@ -43,7 +43,7 @@ const MENU_SECTIONS: MenuSection[] = [
         label: "Dashboard",
         href: "/dashboard",
         icon: LayoutDashboard,
-        roles: [ROLES.ADMIN, ROLES.KASIR],
+        roles: [ROLES.ADMIN],
       },
       {
         label: "Kasir",
@@ -132,7 +132,7 @@ export function Sidebar({ role, isOpen, onClose }: SidebarProps) {
         {/* Brand Header */}
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800/80 px-5">
           <Link
-            href="/dashboard"
+            href={role === ROLES.ADMIN ? "/dashboard" : "/kasir"}
             onClick={onClose}
             className="flex items-center gap-2.5 text-white no-underline"
           >

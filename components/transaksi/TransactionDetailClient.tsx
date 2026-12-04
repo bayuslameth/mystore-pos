@@ -5,7 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Printer, XCircle } from "lucide-react";
 import type { TransactionDetailDTO } from "@/lib/services/transaction.service";
-import { formatDateTime, formatNumber, formatRupiah } from "@/lib/utils/format";
+import {
+  formatDateTime,
+  formatNumber,
+  formatPaymentMethod,
+  formatRupiah,
+} from "@/lib/utils/format";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { ReceiptModal } from "@/components/kasir/ReceiptModal";
 import { VoidConfirmModal } from "./VoidConfirmModal";
@@ -275,6 +280,12 @@ export function TransactionDetailClient({
                 </div>
 
                 <div className="space-y-2 border-t border-slate-100 pt-3">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Metode Bayar</span>
+                    <span className="font-semibold text-slate-800">
+                      {formatPaymentMethod(detail.paymentMethod)}
+                    </span>
+                  </div>
                   <div className="flex justify-between">
                     <span className="text-slate-500">Pembayaran</span>
                     <span className="font-semibold text-slate-800 tabular-nums">
